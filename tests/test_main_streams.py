@@ -312,7 +312,11 @@ class MainStreamsTests(unittest.IsolatedAsyncioTestCase):
             captured["profile"] = token_budget_profile
             yield {"type": "done"}
 
-        with patch.object(main, "ensure_models_for_config", return_value=ready_status), \
+        # Fixed roster: the real one depends on the memory and GPU of the test machine.
+        roster = {seat: {"label": seat, "model": "ollama/qwen2.5:7b", "persona": "p"}
+                  for seat in ("architect", "security", "perf", "chairman")}
+        with patch("routes_stream.get_default_council_config", return_value=roster), \
+             patch.object(main, "ensure_models_for_config", return_value=ready_status), \
              patch("router_agent.generate_swarm", return_value={
                  "architect": {"label": "A", "model": "ollama/qwen2.5:7b", "color": "#111", "icon": "A", "persona": "a"},
                  "security": {"label": "S", "model": "ollama/gemma2:9b", "color": "#222", "icon": "S", "persona": "s"},

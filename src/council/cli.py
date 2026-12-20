@@ -116,12 +116,31 @@ def _require_models(config: dict) -> None:
 _DANGEROUS_DIFF_PATTERNS = [
     (re.compile(r"\bos\.system\s*\("), "os.system() call (shell injection risk)"),
     (re.compile(r"\bsubprocess\.\w+\([^)]*shell\s*=\s*True"), "subprocess call with shell=True"),
-    (re.compile(r"\beval\s*\("), "eval() call"),
-    (re.compile(r"\bexec\s*\("), "exec() call"),
+    # Bare calls only: model.eval() and regex.exec() are harmless methods.
+    (re.compile(r"(?:(?<![\w.])(?<!def )(?<!function )|\b(?:builtins|window|globalThis)\.)eval\s*\("), "eval() call"),
+    (re.compile(r"(?:(?<![\w.])(?<!def )(?<!function )|\b(?:builtins|child_process)\.)exec\s*\("), "exec() call"),
     (re.compile(r"\bpickle\.loads?\s*\("), "pickle.load/loads() (unsafe deserialization)"),
     (re.compile(r"\byaml\.load\s*\((?![^)]*Loader)"), "yaml.load() without an explicit safe Loader"),
     (re.compile(r"__import__\s*\("), "dynamic __import__() call"),
 ]
+
+
+_PROSE_SUFFIXES = (".md", ".rst", ".txt")
+
+
+def _added_code_lines(diff: str) -> list[str]:
+    """Added lines, leaving out prose files, where a mention of eval() is not a call."""
+    lines, is_prose, in_hunk = [], False, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            is_prose = in_hunk = False
+        elif not in_hunk and line.startswith("+++ "):
+            is_prose = line.rstrip('"\t ').lower().endswith(_PROSE_SUFFIXES)
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif line.startswith("+") and not is_prose:
+            lines.append(line[1:])
+    return lines
 
 
 def _static_diff_findings(diff: str) -> list[str]:
@@ -129,8 +148,7 @@ def _static_diff_findings(diff: str) -> list[str]:
     several lines (subprocess.run(\\n cmd,\\n shell=True,\\n)) is still caught.
     Pattern-based, not AST-aware — a reviewer backstop, not a substitute for
     real static analysis."""
-    added_lines = [line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
-    blob = "\n".join(added_lines)
+    blob = "\n".join(_added_code_lines(diff))
     findings = []
     for pattern, label in _DANGEROUS_DIFF_PATTERNS:
         for match in pattern.finditer(blob):
@@ -178,7 +196,13 @@ async def _run_check_diff(model: str | None = None, preset: str | None = None):
         for finding in static_findings:
             _status(f"  - {finding}")
 
-    if model_blocked or static_findings:
+    # No readable verdict means nothing was reviewed. Passing would be a silent failure.
+    no_review = data.get("_parse_tier") == "parse_failed"
+    if no_review and not static_findings:
+        _status("council: the review produced no readable verdict, so this commit was NOT reviewed.")
+        _status("council: commit blocked. Try again, or bypass with `git commit --no-verify`.")
+        sys.exit(1)
+    elif model_blocked or static_findings:
         _status("council: commit blocked. Fix the items above, or bypass with `git commit --no-verify`.")
         sys.exit(1)
     else:
