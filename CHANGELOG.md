@@ -12,6 +12,12 @@ All notable changes to this project will be documented here.
 - PDF extraction runs in a disposable child process with a deadline, page cap and memory ceiling; code-graph processing is bounded and reports truncation.
 - Configuration is loaded from the environment, `COUNCIL_ENV_FILE`, or the checkout's `.env` only, never from the working directory (LiteLLM's own `.env` loading is disabled too).
 
+### Consensus and commit gate
+- The consensus gate reads a member's position however the model formats it (backticks, bold, inline heading). Previously a `**BLOCK**` went unread and the debate could be skipped.
+- A position that cannot be read next to one that can now forces the debate.
+- `check_diff` blocks the commit when the review yields no readable verdict. Previously the commit passed unreviewed.
+- `check_diff` no longer blocks harmless methods such as `model.eval()` and `re.exec()`, or prose files that mention `eval()`.
+
 ### Reliability
 - The chairman verdict and member results now reach the web UI and CLI (`council ask`, `check_diff`) in real runs.
 - Client disconnects cancel the run's model calls; shutdown drains, then cancels, background work; stale `running` runs become `interrupted` on startup.

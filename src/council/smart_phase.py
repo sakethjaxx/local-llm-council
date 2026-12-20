@@ -47,10 +47,15 @@ DISAGREEMENT_PATTERNS = [
     r"\binvalid assumption\b",
 ]
 _DISAGREEMENT_RE = re.compile("|".join(DISAGREEMENT_PATTERNS), re.IGNORECASE)
-_POSITION_RE = re.compile(
-    r"^\s*(?:[-*]\s*)?(SHIP|REVISE|BLOCK|INSUFFICIENT\s+EVIDENCE)\b",
+_STANCES = r"SHIP|REVISE|BLOCK|INSUFFICIENT\s+EVIDENCE"
+# Small models decorate the heading: "### Position", "**POSITION:** BLOCK", "4. Final Position".
+_POSITION_HEADING_RE = re.compile(
+    r"^[\s>#*_\-]*(?:\d+[.)]\s*)?[*_]*(?:final\s+)?position\b[*_\s]*(?:[:\-][*_\s]*(?P<inline>.*)|$)",
     re.IGNORECASE | re.MULTILINE,
 )
+_LEADING_STANCE_RE = re.compile(rf"({_STANCES})\b(?!\s*(?:/|\||,|or\b)\s*(?:{_STANCES})\b)", re.IGNORECASE)
+_ANY_STANCE_RE = re.compile(rf"\b({_STANCES})\b")  # capitals only: "block" is also an ordinary word
+_NEGATION_RE = re.compile(r"(?:\bnot|n't|\bnever|\bcannot)\s+(?:\w+\s+)?$", re.IGNORECASE)
 _TEMPLATE_HEADERS_RE = re.compile(
     r"^##\s+(STRENGTHS|RISKS|RECOMMENDATIONS|POSITION)\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -69,17 +74,36 @@ def _has_explicit_disagreement(analyses: dict) -> bool:
     return bool(_DISAGREEMENT_RE.search(all_text))
 
 
-def _positions(analyses: dict) -> set[str]:
-    """Extract the first explicit Phase-1 position from each analysis."""
-    positions = set()
-    for analysis in analyses.values():
-        section = re.split(r"^##\s+POSITION\s*$", analysis, flags=re.IGNORECASE | re.MULTILINE)
-        if len(section) < 2:
-            continue
-        match = _POSITION_RE.search(section[1])
-        if match:
-            positions.add(" ".join(match.group(1).upper().split()))
-    return positions
+def _position(analysis: str) -> str | None:
+    """The stance stated under POSITION, or None when it is missing or ambiguous."""
+    headings = list(_POSITION_HEADING_RE.finditer(analysis))
+    if not headings:
+        return None
+    heading = headings[-1]
+    section = (heading.group("inline") or "") + "\n" + analysis[heading.end():]
+    lines = [re.sub(r"[*_`]+", "", line).strip(" \t>-") for line in section.splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return None
+    if match := _LEADING_STANCE_RE.match(lines[0]):
+        return " ".join(match.group(1).upper().split())
+    found = [m for m in _ANY_STANCE_RE.finditer(lines[0]) if not _NEGATION_RE.search(lines[0][:m.start()])]
+    stances = {" ".join(m.group(1).split()) for m in found}
+    return stances.pop() if len(stances) == 1 else None
+
+
+def _positions(analyses: dict) -> dict:
+    """Each member's stated position. None means it could not be read."""
+    return {member: _position(text) for member, text in analyses.items()}
+
+
+def _position_conflict(positions: dict) -> bool:
+    """True when members differ, or when some stated a position and others' is unreadable.
+
+    An unreadable stance next to a readable one may be a dissent, so it forces
+    the debate. If nobody used the POSITION section, similarity alone decides.
+    """
+    return len(set(positions.values())) > 1
 
 
 def _document_vector(model, text: str) -> np.ndarray:
@@ -114,7 +138,7 @@ async def should_skip(analyses: dict) -> tuple[bool, float]:
         min_sim, mean_sim = await asyncio.to_thread(compute_similarity)
         forced = _has_explicit_disagreement(analyses)
         positions = _positions(analyses)
-        position_conflict = len(positions) > 1
+        position_conflict = _position_conflict(positions)
         skip = (min_sim > SKIP_THRESHOLD) and not forced and not position_conflict
         logger.info(
             "smart_phase_similarity",
@@ -123,7 +147,7 @@ async def should_skip(analyses: dict) -> tuple[bool, float]:
                 "mean_pairwise": round(mean_sim, 4),
                 "threshold": SKIP_THRESHOLD,
                 "explicit_disagreement": forced,
-                "positions": sorted(positions),
+                "positions": positions,
                 "position_conflict": position_conflict,
                 "decision": "skip" if skip else "debate",
             },
